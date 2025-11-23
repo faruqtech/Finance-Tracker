@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Smart Expense Tracker (Offline) — Production</title>
+  <!-- Chart.js CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+  <style>
+    :root{
+      --bg:#0f1724; --card:#0b1220; --muted:#9aa7bf; --accent:#06b6d4; --red:#ef4444; --green:#10b981;
+      --glass: rgba(255,255,255,0.03);
+      --radius:12px;
+      font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, Arial;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#071026 0%, #061122 100%);color:#e6eef8}
+    .app{max-width:1100px;margin:24px auto;padding:20px;display:grid;grid-template-columns:1fr;gap:18px}
+    header{display:flex;justify-content:space-between;align-items:center}
+    header h1{font-size:20px;margin:0}
+    .top-row{display:flex;gap:16px;flex-wrap:wrap}
+    .card{background:linear-gradient(180deg, rgba(255,255,255,0.02), rgba(255,255,255,0.01));border-radius:var(--radius);padding:16px;box-shadow:0 6px 16px rgba(2,6,23,0.6)}
+    .balance-card{display:flex;flex-direction:column;gap:8px;min-width:220px}
+    .balance-card .amount{font-weight:700;font-size:28px}
+    .income-exp{display:flex;gap:12px}
+    .income-exp .box{flex:1;padding:10px;border-radius:10px;background:var(--glass);text-align:center}
+    .green{color:var(--green)}.red{color:var(--red)}
+
+    /* Form */
+    .form{display:grid;grid-template-columns:1fr 120px 120px 120px;gap:8px;align-items:end}
+    .form input,.form select{padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:inherit}
+    .form .small{font-size:12px;color:var(--muted)}
+    .btn{padding:10px;border-radius:8px;border:none;background:var(--accent);color:#012;cursor:pointer;font-weight:600}
+
+    /* layout */
+    .main-grid{display:grid;grid-template-columns:400px 1fr;gap:18px}
+    .history{max-height:420px;overflow:auto;padding-right:8px}
+    .tx{display:flex;justify-content:space-between;align-items:center;padding:10px;border-radius:8px;margin-bottom:8px;background:rgba(255,255,255,0.02);border-left:4px solid transparent}
+    .tx.income{border-left-color:var(--green)}.tx.expense{border-left-color:var(--red)}
+    .tx small{display:block;color:var(--muted)}
+
+    /* charts */
+    .charts{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    canvas{background:transparent;border-radius:8px;padding:8px}
+
+    /* utilities */
+    .controls{display:flex;gap:8px;flex-wrap:wrap}
+    .muted{color:var(--muted)}
+
+    /* responsive */
+    @media (max-width:900px){.main-grid{grid-template-columns:1fr}.charts{grid-template-columns:1fr}}
+
+    /* modal pin lock */
+    .modal{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.5)}
+    .modal .box{background:var(--card);padding:18px;border-radius:12px;width:320px}
+    .small-muted{font-size:13px;color:var(--muted)}
+
+    /* footer */
+    footer{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:13px}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <h1>Smart Expense Tracker</h1>
+      <div class="controls">
+        <button id="exportCSV" class="btn">Export CSV</button>
+        <button id="exportJSON" class="btn">Backup JSON</button>
+        <button id="importJSON" class="btn">Import</button>
+        <button id="setPin" class="btn">Set PIN</button>
+      </div>
+    </header>
+
+    <section class="top-row">
+      <div class="card balance-card">
+        <div class="muted">Available Balance</div>
+        <div class="amount" id="balance">₦0</div>
+        <div class="income-exp">
+          <div class="box">
+            <div class="muted">Income</div>
+            <div id="income" class="green">₦0</div>
+          </div>
+          <div class="box">
+            <div class="muted">Expense</div>
+            <div id="expense" class="red">₦0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="flex:1">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <div class="muted">Add transaction</div>
+          <div class="small-muted">Auto-save • Offline</div>
+        </div>
+        <div class="form" id="txForm">
+          <input id="txText" placeholder="Title e.g. Lunch, Salary" />
+          <!-- NEW: transaction type -->
+          <select id="txType">
+            <option value="income">Income</option>
+            <option value="expense">Expense</option>
+          </select>
+          <input id="txAmt" placeholder="Amount" type="number" />
+          <select id="txCat">
+            <option value="Salary">Salary</option>
+            <option value="Food">Food</option>
+            <option value="Transport">Transport</option>
+            <option value="Bills">Bills</option>
+            <option value="Shopping">Shopping</option>
+            <option value="Health">Health</option>
+            <option value="Other">Other</option>
+          </select>
+          <div style="display:flex;flex-direction:column;gap:6px">
+            <label style="font-size:12px;color:var(--muted)"><input type="checkbox" id="txRecurring" /> Recurring?</label>
+            <button id="addTx" class="btn">Add</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="main-grid">
+      <div>
+        <div class="card" style="margin-bottom:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <div class="muted">History</div>
+            <div class="muted small-muted">Search & filters</div>
+          </div>
+          <div style="display:flex;gap:8px;margin-bottom:8px">
+            <input id="search" placeholder="Search title or category" style="flex:1;padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:inherit" />
+            <select id="filterMonth" style="padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:inherit">
+              <option value="all">All months</option>
+            </select>
+          </div>
+          <div class="history" id="history"></div>
+        </div>
+
+        <div class="card">
+          <div class="muted">Budget</div>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <input id="budgetAmount" placeholder="Monthly budget" type="number" />
+            <button id="setBudget" class="btn">Set</button>
+          </div>
+          <div style="margin-top:8px;color:var(--muted)" id="budgetInfo">No budget set</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="card" style="margin-bottom:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <div class="muted">Dashboard</div>
+            <div class="muted small-muted">Insights</div>
+          </div>
+          <div class="charts">
+            <div style="grid-column:span 1">
+              <canvas id="pieChart" height="220"></canvas>
+            </div>
+            <div style="grid-column:span 1">
+              <canvas id="catPie" height="220"></canvas>
+            </div>
+            <div style="grid-column:span 2">
+              <canvas id="monthlyBar" height="220"></canvas>
+            </div>
+            <div>
+              <canvas id="trendLine" height="120"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="muted">Settings</div>
+          <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
+            <div class="small-muted">Currency</div>
+            <select id="currencySelect" style="padding:8px;border-radius:8px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:inherit">
+              <option value="NGN">NGN</option>
+              <option value="USD">USD</option>
+              <option value="EUR">EUR</option>
+              <option value="GBP">GBP</option>
+            </select>
+            <div style="margin-left:auto;color:var(--muted)">Locale-based auto-detect applied</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div>Built for global use • Offline-first</div>
+      <div class="muted">Tip: Use Export JSON to back up</div>
+    </footer>
+  </div>
+
+  <!-- PIN Modal (hidden by default) -->
+  <div id="pinModal" class="modal" style="display:none">
+    <div class="box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong>App Lock (PIN)</strong>
+        <small class="small-muted">Stored locally</small>
+      </div>
+      <div id="pinSetArea">
+        <input id="pinInput" placeholder="Enter 4 digit PIN" style="width:100%;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:inherit;margin-bottom:8px" />
+        <div style="display:flex;gap:8px">
+          <button id="savePin" class="btn">Save PIN</button>
+          <button id="closePin" class="btn" style="background:transparent;color:var(--muted);border:1px solid rgba(255,255,255,0.04)">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+/* -----------------------
+  Simple single-file expense tracker (updated)
+  - Now supports explicit transaction type (income/expense)
+  - Backward compatible with older saved transactions
+-------------------------*/
+
+const STORAGE_KEY = 'smart_exp_v1';
+let state = { transactions: [], settings: { currency: 'NGN', budget: 0 }, pin: null };
+
+// DOM refs
+const balanceEl = document.getElementById('balance');
+const incomeEl = document.getElementById('income');
+const expenseEl = document.getElementById('expense');
+const historyEl = document.getElementById('history');
+const txText = document.getElementById('txText');
+const txType = document.getElementById('txType'); // <-- new
+const txAmt = document.getElementById('txAmt');
+const txCat = document.getElementById('txCat');
+const txRecurring = document.getElementById('txRecurring');
+const addBtn = document.getElementById('addTx');
+const searchEl = document.getElementById('search');
+const filterMonth = document.getElementById('filterMonth');
+const budgetAmount = document.getElementById('budgetAmount');
+const setBudgetBtn = document.getElementById('setBudget');
+const budgetInfo = document.getElementById('budgetInfo');
+const exportCSV = document.getElementById('exportCSV');
+const exportJSON = document.getElementById('exportJSON');
+const importJSON = document.getElementById('importJSON');
+const setPin = document.getElementById('setPin');
+const pinModal = document.getElementById('pinModal');
+const pinInput = document.getElementById('pinInput');
+const savePin = document.getElementById('savePin');
+const closePin = document.getElementById('closePin');
+const currencySelect = document.getElementById('currencySelect');
+
+// charts
+let pieChart, catPie, monthlyBar, trendLine;
+
+// init
+function load(){
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if(raw) state = JSON.parse(raw);
+  // currency auto-detect using navigator (best effort)
+  try{ const loc = navigator.language || navigator.userLanguage; if(loc && !state.settings.currencyAutoApplied){
+    if(loc.startsWith('en-NG')) state.settings.currency = 'NGN';
+    else if(loc.startsWith('en-US')) state.settings.currency = 'USD';
+    else if(loc.startsWith('en-GB')) state.settings.currency = 'GBP';
+    state.settings.currencyAutoApplied = true;
+  }}catch(e){}
+  currencySelect.value = state.settings.currency || 'NGN';
+  populateMonths();
+  refresh();
+}
+
+function save(){ localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+
+function addTransaction(){
+  const text = txText.value.trim();
+  const type = txType ? txType.value : 'expense'; // default to expense if missing
+  const amt = Number(txAmt.value);
+  const cat = txCat.value;
+  const recurring = txRecurring.checked;
+
+  if(!text || !amt){ alert('Enter valid title and amount'); return; }
+
+  // set sign based on type
+  const finalAmount = (type === 'expense' ? -Math.abs(amt) : Math.abs(amt));
+
+  const tx = {
+    id: Date.now(),
+    text,
+    amount: finalAmount,
+    category: cat,
+    date: (new Date()).toISOString(),
+    recurring,
+    type
+  };
+
+  state.transactions.push(tx);
+  txText.value=''; txAmt.value=''; txRecurring.checked=false;
+  save(); refresh();
+}
+
+function removeTx(id){ if(!confirm('Delete transaction?')) return; state.transactions = state.transactions.filter(t=>t.id!==id); save(); refresh(); }
+
+function refresh(){
+  renderSummary();
+  renderHistory();
+  renderCharts();
+}
+
+function renderSummary(){
+  // income = sum of transactions typed as income OR positive amounts (backward compatibility)
+  const inc = state.transactions.reduce((s,t)=>{
+    if(t.type==='income') return s + Math.abs(t.amount);
+    if(!t.type && t.amount>0) return s + t.amount;
+    return s;
+  },0);
+
+  // expense = sum of transactions typed as expense OR negative amounts (backward compatibility)
+  const exp = state.transactions.reduce((s,t)=>{
+    if(t.type==='expense') return s + Math.abs(t.amount);
+    if(!t.type && t.amount<0) return s + Math.abs(t.amount);
+    return s;
+  },0);
+
+  const bal = inc - exp;
+  incomeEl.textContent = `${formatCurrency(inc)}`;
+  expenseEl.textContent = `${formatCurrency(exp)}`;
+  balanceEl.textContent = `${formatCurrency(bal)}`;
+
+  // budget info
+  if(state.settings.budget && state.settings.budget>0){
+    const used = exp;
+    const pct = Math.round((used/state.settings.budget)*100);
+    budgetInfo.textContent = `Budget: ${formatCurrency(state.settings.budget)} • Used: ${formatCurrency(used)} (${pct}%)`;
+    if(pct>=100) budgetInfo.style.color='var(--red)'; else if(pct>=75) budgetInfo.style.color='orange'; else budgetInfo.style.color='var(--muted)';
+  } else { budgetInfo.textContent = 'No budget set'; budgetInfo.style.color='var(--muted)'; }
+}
+
+function renderHistory(){
+  const q = searchEl.value.trim().toLowerCase();
+  const monthFilter = filterMonth.value;
+  const items = state.transactions.slice().reverse().filter(t=>{
+    if(q){ if(!(t.text.toLowerCase().includes(q) || (t.category && t.category.toLowerCase().includes(q)))) return false; }
+    if(monthFilter!=='all'){
+      const m = (new Date(t.date)).toISOString().slice(0,7); if(m!==monthFilter) return false;
+    }
+    return true;
+  });
+  historyEl.innerHTML='';
+  if(items.length===0) historyEl.innerHTML='<div class="small-muted">No transactions</div>';
+  items.forEach(t=>{
+    // prefer explicit type, fallback to sign
+    const cls = (t.type ? t.type : (t.amount>0 ? 'income' : 'expense'));
+    const el = document.createElement('div'); el.className = 'tx '+cls;
+    el.innerHTML = `<div>
+        <strong>${escapeHtml(t.text)}</strong>
+        <small>${t.category} • ${new Date(t.date).toLocaleString()}</small>
+      </div>
+      <div style="text-align:right">
+        <div>${formatCurrency(t.amount)}</div>
+        <div style="margin-top:6px"><button style="padding:6px;border-radius:6px;background:transparent;border:1px solid rgba(255,255,255,0.06);color:var(--muted);cursor:pointer" onclick="removeTx(${t.id})">Delete</button></div>
+      </div>`;
+    historyEl.appendChild(el);
+  });
+}
+
+function renderCharts(){
+  // income & expense calculation similar to summary (supports legacy items)
+  const inc = state.transactions.reduce((s,t)=>{
+    if(t.type==='income') return s + Math.abs(t.amount);
+    if(!t.type && t.amount>0) return s + t.amount;
+    return s;
+  },0);
+  const exp = state.transactions.reduce((s,t)=>{
+    if(t.type==='expense') return s + Math.abs(t.amount);
+    if(!t.type && t.amount<0) return s + Math.abs(t.amount);
+    return s;
+  },0);
+
+  const pieCtx = document.getElementById('pieChart').getContext('2d');
+  const catCtx = document.getElementById('catPie').getContext('2d');
+  const monthlyCtx = document.getElementById('monthlyBar').getContext('2d');
+  const trendCtx = document.getElementById('trendLine').getContext('2d');
+
+  // Destroy old charts if exist
+  [pieChart,catPie,monthlyBar,trendLine].forEach(c=>{ if(c && c.destroy) c.destroy(); });
+
+  pieChart = new Chart(pieCtx,{
+    type:'doughnut',data:{labels:['Income','Expenses'],datasets:[{data:[inc,exp],backgroundColor:['#10b981','#ef4444'],hoverOffset:6}]},options:{plugins:{legend:{position:'bottom'}}}
+  });
+
+  // Category pie (sum absolute amounts per category)
+  const catMap = {};
+  state.transactions.forEach(t=>{ catMap[t.category] = (catMap[t.category]||0)+Math.abs(t.amount); });
+  const catLabels = Object.keys(catMap);
+  const catValues = catLabels.map(l=>catMap[l]);
+  catPie = new Chart(catCtx,{type:'pie',data:{labels:catLabels,datasets:[{data:catValues}]},options:{plugins:{legend:{position:'bottom'}}}});
+
+  // Monthly bar (last 12 months)
+  const months = getLastNMonths(12); // ['2025-01',...]
+  const monthLabels = months.map(m=>formatMonthLabel(m));
+  const incByMonth = months.map(m=>sumByMonth(m,true));
+  const expByMonth = months.map(m=>sumByMonth(m,false));
+  monthlyBar = new Chart(monthlyCtx,{type:'bar',data:{labels:monthLabels,datasets:[{label:'Income',data:incByMonth,stack:'a'},{label:'Expense',data:expByMonth,stack:'a'}]},options:{scales:{y:{beginAtZero:true}},plugins:{legend:{position:'bottom'}}}});
+
+  // Trend line (net per month)
+  const net = months.map((m,i)=>incByMonth[i]-expByMonth[i]);
+  trendLine = new Chart(trendCtx,{type:'line',data:{labels:monthLabels,datasets:[{label:'Net',data:net,fill:true,tension:0.3}]},options:{plugins:{legend:{display:false}}}});
+}
+
+// helpers
+function formatCurrency(n){
+  const cur = state.settings.currency || 'NGN';
+  const absn = Math.abs(Number(n)||0);
+  const formatted = new Intl.NumberFormat(undefined,{style:'currency',currency:cur,maximumFractionDigits:0}).format(absn);
+  return (n<0?'-':'')+formatted;
+}
+
+function getLastNMonths(n){
+  const out=[]; const d=new Date(); d.setDate(1);
+  for(let i=0;i<n;i++){ const y=d.getFullYear(); const m=(d.getMonth()+1).toString().padStart(2,'0'); out.unshift(`${y}-${m}`); d.setMonth(d.getMonth()-1); }
+  return out;
+}
+function formatMonthLabel(m){ const [y,mm]=m.split('-'); return new Date(y,Number(mm)-1).toLocaleString(undefined,{month:'short',year:'numeric'}); }
+function sumByMonth(month, income=true){
+  const s = state.transactions.reduce((acc,t)=>{
+    const m = (new Date(t.date)).toISOString().slice(0,7);
+    if(m===month){
+      if(t.type){
+        if(income && t.type==='income') return acc + Math.abs(t.amount);
+        if(!income && t.type==='expense') return acc + Math.abs(t.amount);
+      } else {
+        if(income && t.amount>0) return acc + t.amount;
+        if(!income && t.amount<0) return acc + Math.abs(t.amount);
+      }
+    }
+    return acc;
+  },0);
+  return s;
+}
+
+function populateMonths(){ const months = getLastNMonths(24); filterMonth.innerHTML=''; const opt = document.createElement('option'); opt.value='all'; opt.text='All months'; filterMonth.appendChild(opt); months.forEach(m=>{ const o=document.createElement('option'); o.value=m; o.text=formatMonthLabel(m); filterMonth.appendChild(o); }); }
+
+function exportToCSV(){
+  const rows = [['id','title','amount','category','date','recurring','type']];
+  state.transactions.forEach(t=>rows.push([t.id,t.text,t.amount,t.category,t.date,t.recurring,t.type||'']));
+  const csv = rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
+  downloadBlob(csv,'transactions.csv','text/csv');
+}
+function exportToJSON(){ downloadBlob(JSON.stringify(state),'expense_backup.json','application/json'); }
+function importFromJSON(){ const input = document.createElement('input'); input.type='file'; input.accept='application/json'; input.onchange = e=>{ const f = e.target.files[0]; if(!f) return; const r = new FileReader(); r.onload = ev=>{ try{ const data = JSON.parse(ev.target.result); if(data.transactions) { state = data; save(); refresh(); alert('Imported successfully'); } else alert('Invalid backup file'); }catch(err){ alert('Invalid JSON'); } }; r.readAsText(f); }; input.click(); }
+
+function downloadBlob(content, filename, type){ const blob = new Blob([content],{type}); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href=url; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url); }
+
+function escapeHtml(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+// PIN lock
+function openPinModal(){ pinModal.style.display='flex'; }
+function closePinModal(){ pinModal.style.display='none'; pinInput.value=''; }
+function savePinHandler(){ const p = pinInput.value.trim(); if(!/^[0-9]{4}$/.test(p)){ alert('Enter 4 digits PIN'); return; } state.pin = p; save(); alert('PIN saved (stored locally)'); closePinModal(); }
+
+// event bindings
+addBtn.addEventListener('click', addTransaction);
+searchEl.addEventListener('input', renderHistory);
+filterMonth.addEventListener('change', renderHistory);
+setBudgetBtn.addEventListener('click', ()=>{ const v = Number(budgetAmount.value); if(!v || v<=0) { alert('Enter valid budget'); return; } state.settings.budget = v; save(); refresh(); });
+exportCSV.addEventListener('click', exportToCSV);
+exportJSON.addEventListener('click', exportToJSON);
+importJSON.addEventListener('click', importFromJSON);
+setPin.addEventListener('click', openPinModal);
+savePin.addEventListener('click', savePinHandler);
+closePin.addEventListener('click', closePinModal);
+currencySelect.addEventListener('change', ()=>{ state.settings.currency = currencySelect.value; save(); refresh(); });
+
+// expose removeTx to global (used in inline onclick)
+window.removeTx = removeTx;
+
+// init run
+load();
+</script>
+</body>
+</html>
